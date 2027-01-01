@@ -16,7 +16,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 use windows::{
-    Win32::System::Threading::*,
+    Win32::System::{LibraryLoader::*, Threading::*},
     core::HSTRING,
 };
 
@@ -83,6 +83,8 @@ fn parse(args: &[String]) -> Result<(u32, HotkeyConfig)> {
 
 /// The helper itself. Ends together with the daemon that asked for it.
 pub fn run_helper(args: &[String]) -> Result<()> {
+    // The same for DLLs that Windows loads later on; see build.rs for the others.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)? };
     let (daemon, cfg) = parse(args)?;
     let (parent, pressed, stop) = unsafe {
         (

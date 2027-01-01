@@ -71,7 +71,8 @@ Not confirmed by a source: that UIPI hides raw input of elevated games from a no
 general knowledge, and the reason for the "Allow it there" button. It starts a helper that runs as
 administrator and can do nothing but report the hotkey. The recorder itself refuses to run with such
 rights, because it starts FFmpeg from folders that other programs can write to
-(`src/daemon/admin.rs`).
+(`src/daemon/admin.rs`). System DLLs are taken from System32 only:
+[/DEPENDENTLOADFLAG](https://learn.microsoft.com/en-us/cpp/build/reference/dependentloadflag), [SetDefaultDllDirectories](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-setdefaultdlldirectories).
 
 ## Files, cutting and export (`src/daemon/mkv.rs`, `src/ffmpeg/builder.rs`)
 

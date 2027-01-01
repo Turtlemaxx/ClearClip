@@ -28,6 +28,9 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
 }
 
 fn main() {
+    // Take system DLLs from System32 only. A fake one next to the executable, say in the downloads folder,
+    // would otherwise be loaded, even into the helper that runs as administrator.
+    println!("cargo::rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
     let path = std::path::Path::new(&std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("clearclip.ico");
