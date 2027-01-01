@@ -62,7 +62,8 @@ pub struct Telemetry {
     pub pcore_percent: f32,
     /// Rust heap allocations made by the capture thread since the stream became steady.
     pub hot_allocs: u64,
-    pub elevated: bool,
+    /// The hotkey also works in games that run as administrator.
+    pub admin_hotkey: bool,
     pub hotkey: String,
     pub hotkey_error: String,
     pub audio: String,
@@ -87,7 +88,8 @@ pub enum Request {
     CancelHotkeyRecord,
     /// Dry-run a profile, or the whole custom capture command when `capture` is set.
     ValidateFfmpeg { profile: Box<EncodeProfile>, config: Box<Config>, capture: bool },
-    RelaunchElevated,
+    /// Ask for the rights to see the hotkey in games that run as administrator.
+    AllowAdminGames,
     Shutdown,
 }
 

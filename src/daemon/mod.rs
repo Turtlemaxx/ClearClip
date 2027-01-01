@@ -1,5 +1,6 @@
 //! The headless daemon: tray icon, hotkey, capture engine, saver and IPC server.
 
+pub mod admin;
 pub mod affinity;
 pub mod audio;
 pub mod ffmpeg_capture;
@@ -149,6 +150,9 @@ enum Cmd {
     Recorded(crate::keys::Hotkey),
     HotkeyStatus(String),
     Saved(saver::Outcome),
+    /// The hotkey, from our own hotkey thread or from the helper with administrator rights.
+    Pressed(i64),
+    Helper(Handle),
     Shutdown,
 }
 
@@ -174,7 +178,7 @@ fn signal_running_instance() {
     if ipc::request(&Request::OpenUi, 1500).is_ok() {
         return;
     }
-    // An elevated daemon's pipe rejects us, but its one-purpose "open UI" event does not.
+    // The pipe may be busy; the event always works.
     unsafe {
         if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(names().1)) {
             Handle(h).set();
@@ -182,27 +186,18 @@ fn signal_running_instance() {
     }
 }
 
-fn acquire_instance(wait: bool) -> Result<Option<Handle>> {
-    let name = HSTRING::from(names().0);
-    for _ in 0..if wait { 100 } else { 1 } {
-        unsafe {
-            match CreateMutexW(None, false, &name) {
-                Ok(h) => {
-                    let h_err = GetLastError();
-                    let h = Handle(h);
-                    if h_err != ERROR_ALREADY_EXISTS {
-                        return Ok(Some(h));
-                    }
-                }
-                Err(e) if e.code() == E_ACCESSDENIED => {}
-                Err(e) => return Err(e.into()),
+fn acquire_instance() -> Result<Option<Handle>> {
+    unsafe {
+        match CreateMutexW(None, false, &HSTRING::from(names().0)) {
+            Ok(h) => {
+                let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+                let h = Handle(h);
+                Ok((!taken).then_some(h))
             }
-        }
-        if wait {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            Err(e) if e.code() == E_ACCESSDENIED => Ok(None),
+            Err(e) => Err(e.into()),
         }
     }
-    Ok(None)
 }
 
 /// The icon is blue while recording and grey otherwise.
@@ -228,7 +223,8 @@ struct Daemon {
     last_sample: (i64, u64),
     /// Frames per second and P-core share over the last sample period.
     rates: (f32, f32),
-    elevated: bool,
+    admin: admin::Link,
+    last_press: i64,
     last_error: String,
 }
 
@@ -308,7 +304,7 @@ impl Daemon {
             private_bytes,
             working_set,
             topology: affinity::describe(cfg.capture.ecore_pinning),
-            elevated: self.elevated,
+            admin_hotkey: self.admin.active(),
             hotkey: cfg.hotkey.save_clip.to_string(),
             hotkey_error: self.hotkey_error.clone(),
             error: self.last_error.clone(),
@@ -386,6 +382,14 @@ impl Daemon {
         match cmd {
             Cmd::OpenUi => self.open_ui(),
             Cmd::Save(t) => self.save_clip(t),
+            Cmd::Pressed(t) => {
+                // In an ordinary window both the daemon and the helper see the same key press.
+                if t - self.last_press > 2_000_000 {
+                    self.last_press = t;
+                    self.save_clip(t);
+                }
+            }
+            Cmd::Helper(h) => self.admin.attach(h),
             Cmd::SetPaused(p) => {
                 self.paused = p;
                 if !p && !self.cfg().capture.replay_enabled {
@@ -409,6 +413,9 @@ impl Daemon {
                 if old.capture_differs(&new) {
                     self.last_error.clear();
                     self.restart_engine();
+                }
+                if (old.hotkey.save_clip, old.hotkey.debounce_ms) != (new.hotkey.save_clip, new.hotkey.debounce_ms) {
+                    self.admin.stop();
                 }
                 if old.hotkey != new.hotkey {
                     self.hotkey.apply(new.hotkey.clone());
@@ -473,8 +480,6 @@ impl Config {
 
 pub struct Options {
     pub autostart: bool,
-    /// Wait for the previous instance to exit first (used by "Relaunch as Administrator").
-    pub takeover: bool,
 }
 
 pub fn run(opt: &Options) -> Result<()> {
@@ -482,7 +487,7 @@ pub fn run(opt: &Options) -> Result<()> {
         use windows::Win32::UI::HiDpi::*;
         _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let Some(_instance) = acquire_instance(opt.takeover)? else {
+    let Some(_instance) = acquire_instance()? else {
         signal_running_instance();
         return Ok(());
     };
@@ -497,9 +502,7 @@ pub fn run(opt: &Options) -> Result<()> {
 
     let (tx, rx) = mpsc::channel();
     let bus = Bus { tx, wake: Arc::new(Handle::event(false)?) };
-    // Medium-integrity processes of this user may signal this event even if we run elevated. All it can
-    // do is open our own window.
-    let sec = Security::from_sddl(&format!("D:(A;;GA;;;{})S:(ML;;NW;;;ME)", win::current_user_sid()?))?;
+    let sec = Security::from_sddl(&format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", win::current_user_sid()?))?;
     let open_ev = Handle(unsafe { CreateEventW(Some(&sec.sa), false, false, &HSTRING::from(names().1))? });
 
     let b = bus.clone();
@@ -507,7 +510,7 @@ pub fn run(opt: &Options) -> Result<()> {
         cfg.hotkey.clone(),
         Arc::new(move |e| {
             b.send(match e {
-                HotkeyEvent::Trigger(t) => Cmd::Save(t),
+                HotkeyEvent::Trigger(t) => Cmd::Pressed(t),
                 HotkeyEvent::Recorded(h) => Cmd::Recorded(h),
                 HotkeyEvent::Registration(e) => Cmd::HotkeyStatus(e),
             });
@@ -555,7 +558,8 @@ pub fn run(opt: &Options) -> Result<()> {
         shown: None,
         last_sample: (0, 0),
         rates: (0.0, 0.0),
-        elevated: win::is_elevated(),
+        admin: admin::Link::new()?,
+        last_press: i64::MIN / 2,
         last_error: String::new(),
     };
     let status: Arc<Mutex<Telemetry>> = Arc::default();
@@ -581,12 +585,14 @@ pub fn run(opt: &Options) -> Result<()> {
     'main: loop {
         // With no window open there is nothing to report, so wake only to keep the tray icon honest.
         let timeout = if d.subs.is_empty() { 5000 } else { 1000 };
-        let r = unsafe { MsgWaitForMultipleObjects(Some(&[bus.wake.0, open_ev.0]), false, timeout, QS_ALLINPUT) };
+        let r = unsafe { MsgWaitForMultipleObjects(Some(&[bus.wake.0, open_ev.0, d.admin.pressed.0]), false, timeout, QS_ALLINPUT) };
         if r == WAIT_FAILED {
             bail!(windows::core::Error::from_thread());
         }
         if r.0 == WAIT_OBJECT_0.0 + 1 {
             d.open_ui();
+        } else if r.0 == WAIT_OBJECT_0.0 + 2 {
+            d.handle(Cmd::Pressed(now_100ns()));
         }
         unsafe {
             let mut msg = MSG::default();
@@ -661,8 +667,8 @@ fn serve_ipc(subs: &Subscribers, cfg: Arc<Mutex<Config>>, bus: Bus, status: Arc<
                     Err(e) => Event::Validation { ok: false, message: format!("{e:#}") },
                 })
             }
-            Request::RelaunchElevated => match win::relaunch_elevated("--takeover") {
-                Ok(()) => send(Cmd::Shutdown),
+            Request::AllowAdminGames => match admin::start_helper(&current().hotkey) {
+                Ok(h) => send(Cmd::Helper(h)),
                 Err(e) => Some(Event::Error { message: format!("{e:#}") }),
             },
             Request::Shutdown => send(Cmd::Shutdown),

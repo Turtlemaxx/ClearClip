@@ -121,35 +121,68 @@ pub fn current_user_sid() -> Result<String> {
     }
 }
 
-pub fn is_elevated() -> bool {
+/// Start another copy of this executable through the UAC prompt.
+pub fn run_elevated(args: &str) -> Result<Handle> {
+    let (exe, args) = (wide(std::env::current_exe()?), wide(args));
+    let mut i = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut i) }.ok().context("Windows did not grant administrator rights")?;
+    if i.hProcess.is_invalid() {
+        bail!("Windows did not report the started program");
+    }
+    Ok(Handle(i.hProcess))
+}
+
+/// Whether this process runs as administrator although the user's other programs do not.
+pub fn has_extra_rights() -> bool {
     unsafe {
         let mut tok = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
             return false;
         }
-        let tok = Handle(tok);
-        let mut e = TOKEN_ELEVATION::default();
-        let mut len = 0;
-        GetTokenInformation(
-            tok.0,
-            TokenElevation,
-            Some((&raw mut e).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut len,
-        )
-        .is_ok()
-            && e.TokenIsElevated != 0
+        let (tok, mut kind, mut len) = (Handle(tok), TOKEN_ELEVATION_TYPE::default(), 0);
+        let size = size_of::<TOKEN_ELEVATION_TYPE>() as u32;
+        // Without UAC everything is an administrator, and there is nothing to protect.
+        GetTokenInformation(tok.0, TokenElevationType, Some((&raw mut kind).cast()), size, &mut len).is_ok()
+            && kind == TokenElevationTypeFull
     }
 }
 
-/// Start another copy of this executable through the UAC prompt.
-pub fn relaunch_elevated(args: &str) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let r = unsafe {
-        ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_os_str()), &HSTRING::from(args), None, SW_SHOWNORMAL)
-    };
-    if r.0 as usize <= 32 {
-        bail!("Windows did not start the elevated copy (the UAC prompt was declined)");
+/// Start this executable again with the ordinary rights of the desktop.
+pub fn run_as_desktop_user(args: &str) -> Result<()> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        let shell = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).context("the desktop is not running")?);
+        let (mut tok, mut own) = (HANDLE::default(), HANDLE::default());
+        OpenProcessToken(shell.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut tok)?;
+        let tok = Handle(tok);
+        let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+        DuplicateTokenEx(tok.0, access, None, SecurityImpersonation, TokenPrimary, &mut own)?;
+        let own = Handle(own);
+        let exe = std::env::current_exe()?;
+        let mut line = wide(format!("\"{}\" {args}", exe.display()));
+        let (si, mut pi) = (STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() }, PROCESS_INFORMATION::default());
+        let exe = wide(&exe);
+        CreateProcessWithTokenW(
+            own.0,
+            CREATE_PROCESS_LOGON_FLAGS(0),
+            PCWSTR(exe.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )?;
+        drop((Handle(pi.hProcess), Handle(pi.hThread)));
     }
     Ok(())
 }

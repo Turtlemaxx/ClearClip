@@ -25,6 +25,8 @@ Windows 11; Windows 10 gets one line for the desktop and one for the microphone.
 
 - Nothing is recorded while no game runs. Is your game not found? Use *Settings > Add a running program*.
 - The microphone is off by default.
+- The hotkey does nothing in one game? It probably runs as administrator. Press *Allow it there* in the
+  settings; only a tiny hotkey helper gets those rights, never the recorder.
 - Technical options are behind *Show advanced settings*.
 - Command line: `--save`, `--pause`, `--resume`, `--status`, `--quit`
 

@@ -20,6 +20,9 @@ use ipc::{Event, Request};
 #[global_allocator]
 static ALLOC: alloc_meter::Meter = alloc_meter::Meter;
 
+/// Marks a copy that was started to get rid of administrator rights, so that it is tried only once.
+const DROPPED: &str = "--without-admin-rights";
+
 const HELP: &str = "\
 ClearClip - instant replay for Windows
 
@@ -85,12 +88,25 @@ fn main() {
     if let Some((_, req)) = simple.iter().find(|(f, _)| has(f)) {
         crate::win::exit(remote(req));
     }
+    if has(daemon::admin::FLAG) {
+        // No log file here: what runs as administrator must not write where other programs can interfere.
+        crate::win::exit(i32::from(daemon::admin::run_helper(&args).is_err()));
+    }
+    // Everything else starts FFmpeg and takes orders from other programs, so it never keeps extra rights.
+    if win::has_extra_rights() {
+        let again = args.iter().map(|a| format!("\"{a}\"")).chain([DROPPED.to_string()]).collect::<Vec<_>>().join(" ");
+        if has(DROPPED) || win::run_as_desktop_user(&again).is_err() {
+            win::error_box("Please start ClearClip without administrator rights.");
+            crate::win::exit(1);
+        }
+        crate::win::exit(0);
+    }
     let result = if has("--ui") {
         init_log("ui");
         ui::run()
     } else {
         init_log("daemon");
-        daemon::run(&daemon::Options { autostart: has("--autostart"), takeover: has("--takeover") })
+        daemon::run(&daemon::Options { autostart: has("--autostart") })
     };
     if let Err(e) = result {
         tracing::error!("{e:#}");

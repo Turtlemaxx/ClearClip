@@ -68,7 +68,10 @@ it is shifted back.
 - Background input without a hook: [RAWINPUTDEVICE](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawinputdevice), [RAWKEYBOARD](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawkeyboard), [About Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input)
 
 Not confirmed by a source: that UIPI hides raw input of elevated games from a normal process. This is
-general knowledge, and the reason for the "Restart ClearClip as administrator" button.
+general knowledge, and the reason for the "Allow it there" button. It starts a helper that runs as
+administrator and can do nothing but report the hotkey. The recorder itself refuses to run with such
+rights, because it starts FFmpeg from folders that other programs can write to
+(`src/daemon/admin.rs`).
 
 ## Files, cutting and export (`src/daemon/mkv.rs`, `src/ffmpeg/builder.rs`)
 

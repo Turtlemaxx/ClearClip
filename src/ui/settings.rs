@@ -230,7 +230,7 @@ impl Settings {
                         ui.scroll_to_cursor(Some(Align::TOP));
                     }
                     self.capture(ui, t);
-                    self.advanced_input(ui, t);
+                    self.advanced_input(ui);
                     self.ffmpeg(ui, send);
                     self.discord(ui);
                 }
@@ -422,11 +422,14 @@ impl Settings {
             if !t.hotkey_error.is_empty() {
                 ui.colored_label(RED, &t.hotkey_error);
             }
-            if !t.elevated {
+            if t.admin_hotkey {
+                ui.label(RichText::new("The hotkey also works in games that run as administrator.").color(MUTED).small());
+            } else {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("The hotkey does nothing in one game? It probably runs as administrator.").color(MUTED).small());
-                    if ui.button("Restart ClearClip as administrator").clicked() {
-                        send(Request::RelaunchElevated);
+                    let hint = "Windows asks for permission. It lasts until ClearClip is closed or the hotkey is changed.";
+                    if ui.button("Allow it there").on_hover_text(hint).clicked() {
+                        send(Request::AllowAdminGames);
                     }
                 });
             }
@@ -550,7 +553,7 @@ impl Settings {
         });
     }
 
-    fn advanced_input(&mut self, ui: &mut Ui, t: Option<&Telemetry>) {
+    fn advanced_input(&mut self, ui: &mut Ui) {
         let mut outputs = vec![(String::new(), "Windows default".to_string())];
         outputs.extend(self.hw.iter().flat_map(|h| &h.outputs).map(|d| (d.id.clone(), d.name.clone())));
         section(ui, "Advanced: sound and hotkey", |ui| {
@@ -577,9 +580,6 @@ impl Settings {
                 combo(ui, "hkb", &mut h.backend, &items, 180.0);
             });
             row(ui, "Debounce", |ui| number(ui, &mut h.debounce_ms, 0..=10_000, " ms"));
-            if t.is_some_and(|t| t.elevated) {
-                ui.label(RichText::new("Running as administrator: hotkeys work in every game.").color(MUTED).small());
-            }
         });
     }
 
